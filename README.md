@@ -181,7 +181,7 @@ runs the three steps every time," never toward MSI's stateful upgrade/repair beh
 
 ### Version handling
 
-MSI requires `major.minor.build` format (0-255, 0-255, 0-65535). Date-based versions are automatically converted: `2026.04.05.1423` becomes `26.4.514` (when `month*100+day` exceeds 255 the minute component is dropped to stay within the build-field limit; otherwise the result is `YY.(month*100+day).HHMM`). The original version is preserved in the `CIMIAN_PKG_FULL_VERSION` MSI property.
+MSI requires `major.minor.build` format (0-255, 0-255, 0-65535). Date-based versions (year 2000-2100) are automatically converted to `YY.month.(day*100+hour)`: `2026.04.05.1423` becomes `26.4.514`. The minute component is dropped to stay within the build-field limit. The original version is preserved in the `CIMIAN_PKG_FULL_VERSION` MSI property.
 
 ## nupkg
 

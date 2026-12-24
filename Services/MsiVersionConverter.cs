@@ -9,13 +9,11 @@ namespace Cimian.CLI.Cimipkg.Services;
 ///   minor: 0-255
 ///   build: 0-65535
 ///
-/// Date-based versions (YYYY.MM.DD or YYYY.MM.DD.HHMM) use YY = year - 2000.
-/// When month * 100 + day fits in the MSI minor field (≤ 255), the result is
-/// YY.(month * 100 + day).HHMM. When it exceeds 255 (most months past March),
-/// it falls back to YY.month.(day * 100 + HH); for example, 2026.04.05.1423
-/// becomes 26.4.514 and 2026.04.24.1640 becomes 26.4.2416. The minute
-/// component is dropped in this fallback to stay within the build field's
-/// 0–65535 range.
+/// Date-based versions (YYYY.MM.DD or YYYY.MM.DD.HHMM, year 2000-2100) map to
+/// YY.month.(day * 100 + HH) with YY = year - 2000; for example,
+/// 2026.04.05.1423 becomes 26.4.514 and 2026.04.24 becomes 26.4.2400. Every
+/// month uses the same layout so a later date always sorts higher. The minute
+/// component is dropped to stay within the build field's 0–65535 range.
 /// The full original version is preserved in CIMIAN_PKG_FULL_VERSION property.
 /// </summary>
 public static partial class MsiVersionConverter
@@ -43,37 +41,18 @@ public static partial class MsiVersionConverter
             var day = int.Parse(dateMatch.Groups[3].Value);
             var suffix = dateMatch.Groups[4].Success ? int.Parse(dateMatch.Groups[4].Value) : 0;
 
-            if (year >= 2000 && month is >= 1 and <= 12 && day is >= 1 and <= 31)
+            if (VersionParser.IsDateBasedVersion(parseable) && month is >= 1 and <= 12 && day is >= 1 and <= 31)
             {
                 var major = year - 2000; // 2026 → 26 (fits in 0-255)
-                var minor = month * 100 + day; // 4*100+5 = 405 (fits in 0-65535 via build)
-                var build = suffix; // HHMM or revision (fits in 0-65535)
+                var build = day * 100 + suffix / 100; // suffix is HHMM; no suffix is hour 00
 
-                // If minor > 255, pack into: major.0.MMDDHHMM or use build for both
-                if (minor <= 255 && build <= 65535)
+                // A very large revision suffix would overflow the build field
+                if (build > 65535)
                 {
-                    return ($"{major}.{minor}.{build}", fullVersion);
+                    build = day * 100;
                 }
 
-                // Minor > 255: pack month+day into build field
-                // major.0.(MMDD * 10 + revision_last_digit) — but this loses precision
-                // Better: major.month.(day * 10000 + suffix_clamped)
-                if (build <= 0)
-                {
-                    return ($"{major}.{month}.{day}", fullVersion);
-                }
-
-                // Full date+time: pack as major.month.(day*2400 + HH*100+MM) — but may exceed 65535
-                // day*2400 max = 31*2400 = 74400 > 65535. So: major.month.(day*100 + HH)
-                var hh = build / 100;
-                var buildPacked = day * 100 + hh;
-                if (buildPacked <= 65535)
-                {
-                    return ($"{major}.{month}.{buildPacked}", fullVersion);
-                }
-
-                // Fallback: just use day
-                return ($"{major}.{month}.{day}", fullVersion);
+                return ($"{major}.{month}.{build}", fullVersion);
             }
         }
 
