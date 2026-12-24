@@ -18,6 +18,30 @@ namespace Cimian.Tests.Cimipkg;
 public class MsiBuilderTests
 {
     [Theory]
+    [InlineData(@"C:\Tools\Vendor\Widget", "InstallRoot", @"Tools\Vendor\Widget", @"C:\")]
+    [InlineData(@"d:/Tools/Widget/", "InstallRoot", @"Tools\Widget", @"D:\")]
+    [InlineData(@"C:\", "InstallRoot", "", @"C:\")]
+    [InlineData("c:", "InstallRoot", "", @"C:\")]
+    [InlineData(@"C:\Windows\Fonts", "InstallRoot", @"Windows\Fonts", @"C:\")]
+    [InlineData(@"C:\ProgramDataOther\X", "InstallRoot", @"ProgramDataOther\X", @"C:\")]
+    [InlineData(@"C:\Program Files\MyApp", "ProgramFiles64Folder", "MyApp", null)]
+    [InlineData(@"c:\program files", "ProgramFiles64Folder", "", null)]
+    [InlineData(@"C:\Program Files (x86)\MyApp", "ProgramFilesFolder", "MyApp", null)]
+    [InlineData(@"C:\ProgramData\A\B", "CommonAppDataFolder", @"A\B", null)]
+    public void ResolveInstallLocation_KeepsTheDeclaredPath(string location, string parent, string sub, string? root) =>
+        Assert.Equal((parent, sub, root), MsiBuilder.ResolveInstallLocation(location));
+
+    [Theory]
+    [InlineData("MyApp")]
+    [InlineData(@"\Tools")]
+    [InlineData(@"C:Tools")]
+    [InlineData(@"\\server\share")]
+    [InlineData(@"C:\Tools\..\Windows")]
+    [InlineData(@"%ProgramFiles%\MyApp")]
+    public void ResolveInstallLocation_RefusesAPathThatIsNotAbsolute(string location) =>
+        Assert.Contains("install_location", Assert.Throws<InvalidOperationException>(() => MsiBuilder.ResolveInstallLocation(location)).Message);
+
+    [Theory]
     [InlineData("")]
     [InlineData("Bob's $Widget`test [v2]")]
     public void WriteDirectoryTable_PreservesInstallLocation(string subdirectory)
