@@ -661,6 +661,42 @@ public class MsiBuilder
         }
     }
 
+    /// <summary>
+    /// Splits a declared install_location into an MSI root directory and the path
+    /// below it. Program Files and ProgramData use the Windows Installer folder
+    /// properties; any other absolute path keeps its own drive root, returned in
+    /// <c>Root</c>. Anything that is not an absolute drive path is refused, because
+    /// guessing where it belongs puts files somewhere the author never named.
+    /// </summary>
+    internal static (string ParentDirId, string SubPath, string? Root) ResolveInstallLocation(string installLocation)
+    {
+        var path = installLocation.Trim().Replace('/', '\\');
+        if (path.Length == 2 && path[1] == ':') path += "\\";
+        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\'
+            || path.Split('\\').Any(p => p is "." or ".."))
+        {
+            throw new InvalidOperationException(
+                $"install_location '{installLocation}' is not an absolute path. Use a full path such as C:\\Program Files\\MyApp.");
+        }
+
+        path = path.TrimEnd('\\');
+        (string Id, Environment.SpecialFolder Folder)[] known =
+        [
+            ("ProgramFiles64Folder", Environment.SpecialFolder.ProgramFiles),
+            ("ProgramFilesFolder", Environment.SpecialFolder.ProgramFilesX86),
+            ("CommonAppDataFolder", Environment.SpecialFolder.CommonApplicationData)
+        ];
+        foreach (var (id, folder) in known)
+        {
+            // Match whole path segments: "C:\Program Files (x86)" is not under "C:\Program Files".
+            var knownPath = Environment.GetFolderPath(folder);
+            if (knownPath.Length > 0 && (path + "\\").StartsWith(knownPath + "\\", StringComparison.OrdinalIgnoreCase))
+                return (id, path[knownPath.Length..].TrimStart('\\'), null);
+        }
+
+        return ("InstallRoot", path[2..].TrimStart('\\'), char.ToUpperInvariant(path[0]) + ":\\");
+    }
+
     internal static void WriteDirectoryTable(MsiDatabase db, string installLocation, bool isInstallerType, string productName)
     {
         db.Execute("INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('TARGETDIR', '', 'SourceDir')");
@@ -678,28 +714,16 @@ public class MsiBuilder
         }
 
         // Copy-type packages: resolve install_location to a well-known MSI system folder
-        var cleanPath = installLocation!.TrimEnd('\\', '/');
-        var progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        var commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var (parentDirId, subPath, root) = ResolveInstallLocation(installLocation);
 
-        string parentDirId;
-        string subPath;
-
-        if (cleanPath.StartsWith(progFiles, StringComparison.OrdinalIgnoreCase))
+        if (root != null)
         {
-            parentDirId = "ProgramFiles64Folder";
-            subPath = cleanPath[progFiles.Length..].TrimStart('\\', '/');
-        }
-        else if (cleanPath.StartsWith(commonAppData, StringComparison.OrdinalIgnoreCase))
-        {
-            parentDirId = "CommonAppDataFolder";
-            subPath = cleanPath[commonAppData.Length..].TrimStart('\\', '/');
-        }
-        else
-        {
-            parentDirId = "ProgramFiles64Folder";
-            subPath = Path.GetFileName(cleanPath);
-            if (string.IsNullOrEmpty(subPath)) subPath = "Install";
+            // A path outside the known folders hangs off its own drive root. The
+            // root is a property set before CostFinalize, which is what resolves
+            // the directory tree, and it is set on uninstall too.
+            db.Execute("INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`, `ExtendedType`) VALUES (?, 51, ?, ?, 0)",
+                "SetInstallRoot", parentDirId, root);
+            db.Execute("INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('SetInstallRoot', '', 790)");
         }
 
         db.Execute($"INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('{parentDirId}', 'TARGETDIR', '.')");
