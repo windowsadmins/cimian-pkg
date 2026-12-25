@@ -352,6 +352,24 @@ public class PackageSignature
     /// </summary>
     [YamlMember(Alias = "version")]
     public string Version { get; set; } = "1.0";
+
+    /// <summary>
+    /// Algorithm of <see cref="Signature"/>: RSA-SHA256 or ECDSA-SHA256.
+    /// </summary>
+    [YamlMember(Alias = "signature_algorithm")]
+    public string? SignatureAlgorithm { get; set; }
+
+    /// <summary>
+    /// Signature over the content hash and build-info.yaml, base64.
+    /// </summary>
+    [YamlMember(Alias = "signature")]
+    public string? Signature { get; set; }
+
+    /// <summary>
+    /// The signer's certificate, DER, base64.
+    /// </summary>
+    [YamlMember(Alias = "signer_certificate")]
+    public string? SignerCertificate { get; set; }
 }
 
 /// <summary>

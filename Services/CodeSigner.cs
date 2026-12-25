@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -8,6 +9,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Cimian.CLI.Cimipkg.Models;
 using Microsoft.Extensions.Logging;
+using YamlDotNet.Serialization;
 
 namespace Cimian.CLI.Cimipkg.Services;
 
@@ -200,15 +202,24 @@ public class CodeSigner
     /// <returns>Certificate information if found.</returns>
     public CertificateInfo? GetCertificateInfo(string? certSubject, string? certThumbprint)
     {
+        using var certificate = FindCertificate(certSubject, certThumbprint);
+        return certificate == null ? null : CreateCertificateInfo(certificate);
+    }
+
+    /// <summary>
+    /// Finds the signing certificate, CurrentUser store first, then LocalMachine. A match
+    /// that has its private key is preferred over one that does not.
+    /// </summary>
+    private X509Certificate2? FindCertificate(string? certSubject, string? certThumbprint)
+    {
         if (string.IsNullOrEmpty(certSubject) && string.IsNullOrEmpty(certThumbprint))
         {
             return null;
         }
 
-        // Try CurrentUser store first, then LocalMachine
-        var storeLocations = new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine };
+        X509Certificate2? withoutKey = null;
 
-        foreach (var storeLocation in storeLocations)
+        foreach (var storeLocation in new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
         {
             using var store = new X509Store(StoreName.My, storeLocation);
             try
@@ -217,22 +228,20 @@ public class CodeSigner
 
                 foreach (var cert in store.Certificates)
                 {
-                    // Match by thumbprint if provided
-                    if (!string.IsNullOrEmpty(certThumbprint))
+                    var matches = !string.IsNullOrEmpty(certThumbprint)
+                        ? string.Equals(cert.Thumbprint, certThumbprint, StringComparison.OrdinalIgnoreCase)
+                        : cert.Subject.Contains(certSubject!, StringComparison.OrdinalIgnoreCase);
+                    if (!matches)
                     {
-                        if (string.Equals(cert.Thumbprint, certThumbprint, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return CreateCertificateInfo(cert);
-                        }
+                        continue;
                     }
-                    // Match by subject
-                    else if (!string.IsNullOrEmpty(certSubject))
+
+                    if (cert.HasPrivateKey)
                     {
-                        if (cert.Subject.Contains(certSubject, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return CreateCertificateInfo(cert);
-                        }
+                        return cert;
                     }
+
+                    withoutKey ??= cert;
                 }
             }
             catch (Exception ex)
@@ -241,52 +250,91 @@ public class CodeSigner
             }
         }
 
-        return null;
+        return withoutKey;
     }
 
     /// <summary>
-    /// Creates a package signature for embedding in build-info.yaml.
+    /// Signs a package and returns the build-info.yaml to store in it: the build information
+    /// as serialized, followed by the signature block. The signature covers the content hash
+    /// and every byte before the block, so no build-info field can change after signing.
     /// </summary>
-    /// <param name="packageDir">Directory containing package contents.</param>
+    /// <param name="buildInfo">Build information; its Signature is replaced.</param>
+    /// <param name="contentHash">Hash of every package file except the root build-info.yaml.</param>
     /// <param name="certSubject">Certificate subject name.</param>
     /// <param name="certThumbprint">Certificate thumbprint.</param>
-    /// <returns>Package signature if certificate is found.</returns>
-    public PackageSignature? CreatePackageSignature(string packageDir, string? certSubject, string? certThumbprint)
+    /// <param name="serializer">Serializer used for build-info.yaml.</param>
+    /// <returns>The text of the signed build-info.yaml, to be written as UTF-8 without a BOM.</returns>
+    /// <exception cref="InvalidOperationException">The certificate is missing or cannot sign.</exception>
+    public string CreateSignedBuildInfo(BuildInfo buildInfo, string contentHash,
+        string? certSubject, string? certThumbprint, ISerializer serializer)
     {
-        var certInfo = GetCertificateInfo(certSubject, certThumbprint);
-        if (certInfo == null)
+        using var certificate = FindCertificate(certSubject, certThumbprint)
+            ?? throw new InvalidOperationException("Signing certificate not found.");
+
+        buildInfo.Signature = null;
+        var body = serializer.Serialize(buildInfo);
+        if (!body.EndsWith('\n'))
         {
-            _logger.LogWarning("Could not find signing certificate");
-            return null;
+            body += Environment.NewLine;
         }
 
-        // Calculate content hash of all files in the package directory
-        var contentHash = CalculateDirectoryHash(packageDir);
+        buildInfo.Signature = CreatePackageSignature(certificate, contentHash, Encoding.UTF8.GetBytes(body));
+        return body + serializer.Serialize(new Dictionary<string, PackageSignature> { ["signature"] = buildInfo.Signature });
+    }
 
-        // Create signed hash (content hash + thumbprint)
-        using var sha256 = SHA256.Create();
-        var signedHashBytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(contentHash + certInfo.Thumbprint));
-        var signedHash = Convert.ToBase64String(signedHashBytes);
+    /// <summary>
+    /// Creates the signature block, signing with the certificate's private key.
+    /// </summary>
+    private static PackageSignature CreatePackageSignature(X509Certificate2 certificate, string contentHash, byte[] buildInfoBody)
+    {
+        using var rsa = certificate.GetRSAPrivateKey();
+        using var ecdsa = rsa == null ? certificate.GetECDsaPrivateKey() : null;
+        if (rsa == null && ecdsa == null)
+        {
+            throw new InvalidOperationException(
+                $"Certificate {certificate.Thumbprint} has no usable RSA or ECDSA private key.");
+        }
+
+        var algorithm = rsa != null ? "RSA-SHA256" : "ECDSA-SHA256";
+        var message = SignedMessage(algorithm, contentHash, buildInfoBody);
+        var signature = rsa != null
+            ? rsa.SignData(message, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            : ecdsa!.SignData(message, HashAlgorithmName.SHA256);
 
         return new PackageSignature
         {
             Algorithm = "SHA256",
-            Certificate = certInfo,
+            Certificate = CreateCertificateInfo(certificate),
             PackageHash = contentHash,
             ContentHash = contentHash,
-            SignedHash = signedHash,
+            // Kept for clients that only check that this value is present.
+            SignedHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(contentHash + certificate.Thumbprint))),
             Timestamp = DateTime.UtcNow.ToString("O"),
-            Version = "1.0"
+            Version = "2.0",
+            SignatureAlgorithm = algorithm,
+            Signature = Convert.ToBase64String(signature),
+            SignerCertificate = Convert.ToBase64String(certificate.RawData)
         };
     }
 
     /// <summary>
+    /// The bytes the signature is made over. managedsoftwareupdate builds the same bytes.
+    /// </summary>
+    private static byte[] SignedMessage(string algorithm, string contentHash, byte[] buildInfoBody) =>
+        Encoding.UTF8.GetBytes(
+            "cimian-pkg-signature-v2\n" +
+            $"algorithm:{algorithm}\n" +
+            $"content_hash:{contentHash}\n" +
+            $"build_info_sha256:{Convert.ToHexString(SHA256.HashData(buildInfoBody)).ToLowerInvariant()}\n");
+
+    /// <summary>
     /// Calculates a combined hash of all files in a directory.
     /// </summary>
-    private string CalculateDirectoryHash(string directory)
+    internal static string CalculateDirectoryHash(string directory)
     {
         // Must match ZipArchiveHelper.CalculateContentHash() exactly:
         // - Forward slashes in paths (ZIP convention)
+        // - Only the root build-info.yaml is left out
         // - SortedDictionary with OrdinalIgnoreCase for deterministic order
         // - Format: "path:hash|path:hash|" (pipe-separated with trailing pipe)
         var hashes = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -294,15 +342,14 @@ public class CodeSigner
 
         foreach (var filePath in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
         {
-            if (Path.GetFileName(filePath).Equals("build-info.yaml", StringComparison.OrdinalIgnoreCase))
+            var relativePath = Path.GetRelativePath(directory, filePath).Replace('\\', '/');
+            if (relativePath.Equals("build-info.yaml", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            var relativePath = Path.GetRelativePath(directory, filePath).Replace('\\', '/');
-            var fileBytes = File.ReadAllBytes(filePath);
-            var fileHash = sha256.ComputeHash(fileBytes);
-            hashes[relativePath] = Convert.ToHexString(fileHash).ToLowerInvariant();
+            using var stream = File.OpenRead(filePath);
+            hashes[relativePath] = Convert.ToHexString(sha256.ComputeHash(stream)).ToLowerInvariant();
         }
 
         var sb = new StringBuilder();
