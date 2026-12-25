@@ -505,8 +505,7 @@ public class MsiBuilder
         {
             try
             {
-                var sql = $"INSERT INTO `Property` (`Property`, `Value`) VALUES ('{EscSql(name)}', '{EscSql(value)}')";
-                db.Execute(sql);
+                db.Execute("INSERT INTO `Property` (`Property`, `Value`) VALUES (?, ?)", name, value);
             }
             catch (Exception ex)
             {
@@ -709,7 +708,7 @@ public class MsiBuilder
             // the postinstall runs the inner installer, then cleanup happens naturally.
             var tempSubDir = $"p_{Guid.NewGuid():N}";
             db.Execute("INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('TempFolder', 'TARGETDIR', '.')");
-            db.Execute($"INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('INSTALLDIR', 'TempFolder', '{EscSql(tempSubDir)}')");
+            db.Execute("INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('INSTALLDIR', 'TempFolder', ?)", tempSubDir);
             return;
         }
 
@@ -738,7 +737,7 @@ public class MsiBuilder
         // Directory_Parent and Windows Installer rejects the MSI with error 2705.
         if (segments.Length == 0)
         {
-            db.Execute($"INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('INSTALLDIR', '{EscSql(parentDirId)}', '.')");
+            db.Execute("INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('INSTALLDIR', ?, '.')", parentDirId);
             return;
         }
 
@@ -764,7 +763,8 @@ public class MsiBuilder
         foreach (var seg in segments)
         {
             var lastSeq = seg.Files[^1].Sequence;
-            db.Execute($"INSERT INTO `Media` (`DiskId`, `LastSequence`, `DiskPrompt`, `Cabinet`, `VolumeLabel`, `Source`) VALUES ({seg.DiskId}, {lastSeq}, '', '#{EscSql(seg.CabinetName)}', '', '')");
+            db.Execute($"INSERT INTO `Media` (`DiskId`, `LastSequence`, `DiskPrompt`, `Cabinet`, `VolumeLabel`, `Source`) VALUES ({seg.DiskId}, {lastSeq}, '', ?, '', '')",
+                "#" + seg.CabinetName);
         }
 
         // Single feature
@@ -803,8 +803,9 @@ public class MsiBuilder
             var msiFileName = $"{shortName}|{fileName}";
 
             // Component: Attributes=256 means 64-bit component
-            var cid = EscSql($"{{{componentId}}}");
-            db.Execute($"INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`, `Condition`, `KeyPath`) VALUES ('{EscSql(componentKey)}', '{cid}', '{EscSql(directoryRef)}', 256, '', '{EscSql(fileKey)}')");
+            var cid = $"{{{componentId}}}";
+            db.Execute("INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`, `Condition`, `KeyPath`) VALUES (?, ?, ?, 256, '', ?)",
+                componentKey, cid, directoryRef, fileKey);
 
             // Extract PE FileVersion so Windows Installer's file versioning rules work.
             // For unversioned files (.ps1, .json, .txt, etc.) we fall back to the package
@@ -864,10 +865,11 @@ public class MsiBuilder
             }
 
             // File
-            db.Execute($"INSERT INTO `File` (`File`, `Component_`, `FileName`, `FileSize`, `Version`, `Language`, `Attributes`, `Sequence`) VALUES ('{EscSql(fileKey)}', '{EscSql(componentKey)}', '{EscSql(msiFileName)}', {fileSize}, '{EscSql(fileVersion)}', '', 0, {sequence})");
+            db.Execute($"INSERT INTO `File` (`File`, `Component_`, `FileName`, `FileSize`, `Version`, `Language`, `Attributes`, `Sequence`) VALUES (?, ?, ?, {fileSize}, ?, '', 0, {sequence})",
+                fileKey, componentKey, msiFileName, fileVersion);
 
             // FeatureComponents
-            db.Execute($"INSERT INTO `FeatureComponents` (`Feature_`, `Component_`) VALUES ('DefaultFeature', '{EscSql(componentKey)}')");
+            db.Execute("INSERT INTO `FeatureComponents` (`Feature_`, `Component_`) VALUES ('DefaultFeature', ?)", componentKey);
 
             _logger.LogDebug("Added file: {RelativePath} ({Size} bytes, cabinet {Cabinet})",
                 relativePath, fileSize, seg.CabinetName);
@@ -890,7 +892,7 @@ public class MsiBuilder
         // Dummy registry component so MSI has something to "install" and runs the full sequence.
         // Without this, scripts-only packages get short-circuited by Windows Installer.
         var componentId = $"{{{Guid.NewGuid()}}}";
-        db.Execute($"INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`, `Condition`, `KeyPath`) VALUES ('C_CimianMarker', '{EscSql(componentId)}', 'INSTALLDIR', 260, '', 'R_CimianMarker')");
+        db.Execute("INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`, `Condition`, `KeyPath`) VALUES ('C_CimianMarker', ?, 'INSTALLDIR', 260, '', 'R_CimianMarker')", componentId);
 
         // Registry entry: HKLM\SOFTWARE\Cimian\Packages\{identifier} = installed
         // Root=2 means HKLM
@@ -903,7 +905,8 @@ public class MsiBuilder
     {
         void AddAction(string action, string? condition, int sequence)
         {
-            db.Execute($"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('{EscSql(action)}', '{EscSql(condition ?? "")}', {sequence})");
+            db.Execute($"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES (?, ?, {sequence})",
+                action, condition ?? "");
         }
 
         // Standard install sequence.
@@ -1655,8 +1658,6 @@ public class MsiBuilder
             seg.CabinetName, new FileInfo(cabPath).Length);
     }
 
-    private static string EscSql(string value) => value.Replace("'", "''");
-
     /// <summary>
     /// Pad an MSI product version to the 4-part major.minor.build.revision shape
     /// required by the File table Version column. Inputs are trusted MSI versions
@@ -1708,7 +1709,8 @@ public class MsiBuilder
                 dirId = $"D_{Guid.NewGuid():N}";
 
             db.Execute(
-                $"INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('{EscSql(dirId)}', '{EscSql(parentId)}', '{EscSql(segment)}')");
+                "INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES (?, ?, ?)",
+                dirId, parentId, segment);
 
             cache[cumulative] = dirId;
             parentId = dirId;
