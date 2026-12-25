@@ -94,7 +94,7 @@ public class ScriptProcessorTests
         var content = "$azureTenantId = \"TENANT_ID\"";
         var envVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["AZURETENANTID"] = "d22686a0-c1be-48e0-8f91-5bdd033f7dad"
+            ["AZURETENANTID"] = "11111111-2222-3333-4444-555555555555"
         };
 
         var result = _processor.ReplacePlaceholders(content, envVars);
