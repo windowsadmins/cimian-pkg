@@ -83,7 +83,7 @@ msi_properties:
 
 ### Placeholders
 
-Any scalar field can contain `${NAME}` placeholders, resolved in order:
+`product.name`, `version`, `identifier`, `description` and `architecture`, plus `install_location`, `install_arguments`, `uninstall_arguments`, `upgrade_code`, `key_path`, `signing_certificate` and `signing_thumbprint`, can contain `${NAME}` placeholders, resolved in order:
 
 1. **Built-in tokens**: `${TIMESTAMP}` (`YYYY.MM.DD.HHMM`), `${DATE}`, `${DATETIME}`, `${version}`
 2. **`.env` file** in the project directory (or pass `--env <path>`)
@@ -146,7 +146,9 @@ and `REINSTALL`:
 
 - **Scripts run on every install.** preinstall/postinstall/uninstall are custom actions
   conditioned only on install-vs-uninstall (`NOT REMOVE="ALL"` / `REMOVE="ALL"`), never
-  on component or version state — so they fire on every `msiexec /i`, fresh or repeat.
+  on component or version state — so preinstall and postinstall fire on every `msiexec /i`,
+  fresh or repeat. The uninstall script is also skipped when a newer build replaces the
+  package (`NOT UPGRADINGPRODUCTCODE`).
 - **No `REINSTALL` / no repair.** cimipkg never forces `REINSTALL=ALL` to re-lay payload.
   `REINSTALL` is Windows Installer's *repair* path: on any machine with **SecureRepair**
   active (default on modern Windows) the repair is validated against the original install
@@ -155,9 +157,10 @@ and `REINSTALL`:
   context). That is exactly the stateful machinery this tool exists to avoid. **Do not
   reintroduce a `SetReinstallAll`/`REINSTALL` custom action.**
 - **Payload is authoritative per version.** "Copies the payload" is realised as *ensure
-  the payload is present*: files carry a synthetic `File.Version` (the package version) so a
-  *new* build always overwrites whatever is on disk, and supersede gives every new version a
-  fresh install. A byte-identical re-run of the *same* version is a harmless no-op (the files
+  the payload is present*: files with no version resource of their own carry a synthetic
+  `File.Version` (the package version; versioned binaries keep theirs), `REINSTALLMODE=amus`
+  is set, and supersede gives every new version a fresh install, so a *new* build overwrites
+  whatever is on disk. A byte-identical re-run of the *same* version is a harmless no-op (the files
   are already there) — nothing changed, so nothing is re-copied, and we never invoke repair
   to force a redundant copy.
 - **No duplicate ARP clutter.** A deterministic `UpgradeCode` (UUIDv5 of `identifier`,
@@ -177,7 +180,7 @@ runs the three steps every time," never toward MSI's stateful upgrade/repair beh
 |---|---|
 | `preinstall*.ps1` | Runs before payload copy |
 | `postinstall*.ps1` | Runs after payload copy |
-| `uninstall.ps1` | Runs on `REMOVE="ALL"` |
+| `uninstall.ps1` | Runs on a standalone uninstall (`REMOVE="ALL"`), not when a newer build replaces the package |
 
 ### Version handling
 
