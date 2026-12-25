@@ -223,34 +223,18 @@ public class PackageBuilder
             // Calculate signature from existing ZIP contents
             _logger.LogInformation("Calculating package signature...");
             var contentHash = _zipHelper.CalculateContentHash(pkgPath);
-            var certInfo = _codeSigner.GetCertificateInfo(buildInfo.SigningCertificate, buildInfo.SigningThumbprint);
-
-            if (certInfo == null)
-            {
-                throw new InvalidOperationException("Signing certificate not found.");
-            }
-
-            buildInfo.Signature = new PackageSignature
-            {
-                Algorithm = "SHA256",
-                Certificate = certInfo,
-                PackageHash = contentHash,
-                ContentHash = contentHash,
-                SignedHash = ComputeSignedHash(contentHash, certInfo.Thumbprint),
-                Timestamp = DateTime.UtcNow.ToString("O"),
-                Version = "1.0"
-            };
+            var updatedContent = _codeSigner.CreateSignedBuildInfo(buildInfo, contentHash,
+                buildInfo.SigningCertificate, buildInfo.SigningThumbprint, _yamlSerializer);
 
             // Write updated build-info.yaml
-            var updatedContent = _yamlSerializer.Serialize(buildInfo);
             File.WriteAllText(buildInfoPath, updatedContent);
 
             // Update build-info.yaml in the ZIP
             _zipHelper.UpdateFile(pkgPath, "build-info.yaml", buildInfoPath);
 
             _logger.LogInformation("Package re-signed successfully");
-            _logger.LogInformation("Certificate: {Subject}", certInfo.Subject);
-            _logger.LogInformation("Thumbprint: {Thumbprint}", certInfo.Thumbprint);
+            _logger.LogInformation("Certificate: {Subject}", buildInfo.Signature!.Certificate.Subject);
+            _logger.LogInformation("Thumbprint: {Thumbprint}", buildInfo.Signature.Certificate.Thumbprint);
         }
         finally
         {
@@ -360,34 +344,24 @@ install_location: C:\
                 }
             }
 
-            // Prepare build-info.yaml with signature
-            // Use the already-substituted buildInfo object (which has ${TIMESTAMP} etc resolved)
-            // instead of re-reading from disk which would have the unsubstituted values
-            var buildInfoForSigning = buildInfo;
-
-            // Create package signature if certificate provided
+            // Write build-info.yaml from the already-substituted buildInfo object (which has
+            // ${TIMESTAMP} etc resolved), signed when a certificate is configured. A build
+            // that asks for a signature and cannot make one fails.
+            var buildInfoDst = Path.Combine(tempDir, "build-info.yaml");
             if (!string.IsNullOrEmpty(buildInfo.SigningCertificate) ||
                 !string.IsNullOrEmpty(buildInfo.SigningThumbprint))
             {
-                var signature = _codeSigner.CreatePackageSignature(
-                    tempDir, buildInfo.SigningCertificate, buildInfo.SigningThumbprint);
-
-                if (signature != null)
-                {
-                    buildInfoForSigning.Signature = signature;
-                    _logger.LogInformation("Package signature metadata embedded");
-                }
+                File.WriteAllText(buildInfoDst, _codeSigner.CreateSignedBuildInfo(
+                    buildInfo, CodeSigner.CalculateDirectoryHash(tempDir),
+                    buildInfo.SigningCertificate, buildInfo.SigningThumbprint, _yamlSerializer));
+                _logger.LogInformation("Package signed; signature written to build-info.yaml");
             }
             else
             {
-                _logger.LogInformation("No signing certificate specified - package will be created without signature metadata");
+                _logger.LogInformation("No signing certificate specified - package will be created unsigned");
+                buildInfo.Signature = null;
+                File.WriteAllText(buildInfoDst, _yamlSerializer.Serialize(buildInfo));
             }
-
-            // Write updated build-info.yaml
-            var buildInfoDst = Path.Combine(tempDir, "build-info.yaml");
-            var updatedBuildInfo = _yamlSerializer.Serialize(buildInfoForSigning);
-            File.WriteAllText(buildInfoDst, updatedBuildInfo);
-            _logger.LogInformation("Copied build-info.yaml to temp package structure with signature metadata");
 
             // Create the .pkg archive
             _zipHelper.CreateArchive(tempDir, pkgPath);
@@ -841,13 +815,6 @@ exit $LASTEXITCODE
             var error = process.StandardError.ReadToEnd();
             throw new InvalidOperationException($"Command failed with exit code {process.ExitCode}: {error}");
         }
-    }
-
-    private static string ComputeSignedHash(string contentHash, string thumbprint)
-    {
-        using var sha256 = System.Security.Cryptography.SHA256.Create();
-        var bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(contentHash + thumbprint));
-        return Convert.ToBase64String(bytes);
     }
 }
 
