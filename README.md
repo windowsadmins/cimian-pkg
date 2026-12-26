@@ -222,6 +222,10 @@ For MSI, the `.msi` is used directly as the setup file. For nupkg, a Chocolatey 
 
 The post-build `cimiimport` prompt is automatically skipped when stdin is non-interactive (CI runners, piped input, IDE run-configs). Use `--skip-import` to suppress it explicitly in other contexts.
 
+## Documentation
+
+The [wiki](https://github.com/windowsadmins/cimian-pkg/wiki) is published from the [`wiki/`](wiki) folder. Change a page there by pull request; edits made directly on the wiki are overwritten.
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
